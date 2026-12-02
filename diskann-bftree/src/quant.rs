@@ -92,6 +92,12 @@ impl QuantVectorProvider {
     /// bytes per slot.
     pub fn enable_cache(&mut self, capacity: usize) -> ANNResult<()> {
         let cache = QuantCache::new(capacity, self.quantizer.bytes())?;
+        // With the cache on, the bf-tree is the store of record only: searches and liveness checks
+        // read the cache, so the bf-tree is read just by the fill below. Read promotion would copy
+        // every record the fill touches into bf-tree's record cache — wasted buffer space, and on a
+        // tree restored from a snapshot those copies are captured by the next snapshot, which then
+        // grows on every restart (observed: quant snapshot 5.8 → 8.1 → 8.9 GB at 10M).
+        self.bftree().update_read_promotion_rate(0);
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1)
