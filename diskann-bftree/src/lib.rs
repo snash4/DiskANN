@@ -27,7 +27,7 @@ pub use id::BfTreeId;
 // Accessors
 pub use provider::{
     AsVectorDtype, BfTreePaths, BfTreeProvider, BfTreeProviderParameters, CreateQuantProvider,
-    FullAccessor, GraphParams, Hidden, QuantAccessor, StartPoint, VectorDtype,
+    FullAccessor, GraphParams, Hidden, QuantAccessor, SnapshotTarget, StartPoint, VectorDtype,
 };
 
 pub use bf_tree::Config;

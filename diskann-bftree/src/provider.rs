@@ -1920,6 +1920,14 @@ fn save_bftree(
     Ok(())
 }
 
+/// A bf-tree to snapshot and the file its snapshot goes to (see `snapshot_metadata`).
+pub struct SnapshotTarget<'a> {
+    /// The live tree.
+    pub tree: &'a BfTree,
+    /// Where its snapshot file goes.
+    pub path: std::path::PathBuf,
+}
+
 /// Load a BfTree from a CPR snapshot file.
 ///
 /// The 0.5.x loader reconstructs config from the snapshot file header, so
@@ -1945,6 +1953,38 @@ where
     where
         P: StorageWriteProvider,
     {
+        let targets = self.snapshot_metadata(storage, prefix)?;
+        for t in targets {
+            save_bftree(t.tree, t.path, self.use_snapshot)?;
+        }
+        Ok(0)
+    }
+}
+
+impl<T, I> BfTreeProvider<T, NoStore, I>
+where
+    T: VectorRepr,
+    I: BfTreeId,
+{
+    /// Write the parts of a snapshot that are not bf-trees (`params.json`, and the quantizer when
+    /// there is one) under `prefix`, and return the bf-trees to snapshot with the file each one
+    /// goes to. [`SaveWith::save_with`] snapshots them one after another; a caller that wants
+    /// them taken concurrently, or alongside writes (`BfTree::cpr_snapshot_with_cut` in the bf-tree
+    /// fork), snapshots them itself.
+    pub fn snapshot_metadata<P>(
+        &self,
+        storage: &P,
+        prefix: &String,
+    ) -> Result<Vec<SnapshotTarget<'_>>, ANNError>
+    where
+        P: StorageWriteProvider,
+    {
+        if !self.use_snapshot {
+            return Err(ANNError::message(
+                "cannot snapshot a BfTree that was not configured with use_snapshot(true)",
+            ));
+        }
+        let mut targets = Vec::with_capacity(3);
         if self.full_vectors.is_garnet() {
             return Err(ANNError::message(
                 "save/snapshot is not yet supported with the garnet FP backend: the FP store \
@@ -1995,18 +2035,16 @@ where
             params_writer.write_all(params_json.as_bytes())?;
         }
 
-        save_bftree(
-            self.full_vectors.bftree(),
-            BfTreePaths::vectors_bftree(&saved_params.prefix),
-            self.use_snapshot,
-        )?;
-        save_bftree(
-            self.neighbor_provider.bftree(),
-            BfTreePaths::neighbors_bftree(&saved_params.prefix),
-            self.use_snapshot,
-        )?;
+        targets.push(SnapshotTarget {
+            tree: self.full_vectors.bftree(),
+            path: BfTreePaths::vectors_bftree(&saved_params.prefix),
+        });
+        targets.push(SnapshotTarget {
+            tree: self.neighbor_provider.bftree(),
+            path: BfTreePaths::neighbors_bftree(&saved_params.prefix),
+        });
 
-        Ok(0)
+        Ok(targets)
     }
 }
 
@@ -2080,6 +2118,38 @@ where
     where
         P: StorageWriteProvider,
     {
+        let targets = self.snapshot_metadata(storage, prefix)?;
+        for t in targets {
+            save_bftree(t.tree, t.path, self.use_snapshot)?;
+        }
+        Ok(0)
+    }
+}
+
+impl<T, I> BfTreeProvider<T, QuantVectorProvider, I>
+where
+    T: VectorRepr,
+    I: BfTreeId,
+{
+    /// Write the parts of a snapshot that are not bf-trees (`params.json`, and the quantizer when
+    /// there is one) under `prefix`, and return the bf-trees to snapshot with the file each one
+    /// goes to. [`SaveWith::save_with`] snapshots them one after another; a caller that wants
+    /// them taken concurrently, or alongside writes (`BfTree::cpr_snapshot_with_cut` in the bf-tree
+    /// fork), snapshots them itself.
+    pub fn snapshot_metadata<P>(
+        &self,
+        storage: &P,
+        prefix: &String,
+    ) -> Result<Vec<SnapshotTarget<'_>>, ANNError>
+    where
+        P: StorageWriteProvider,
+    {
+        if !self.use_snapshot {
+            return Err(ANNError::message(
+                "cannot snapshot a BfTree that was not configured with use_snapshot(true)",
+            ));
+        }
+        let mut targets = Vec::with_capacity(3);
         // In garnet mode the FP store lives in an external Garnet KV: the snapshot contains the
         // neighbor + quant bf-trees and metadata, but NO FP bf-tree (Garnet's data survives
         // restarts on its own; recovery reconnects and replays the WAL tail). The FP params slot in
@@ -2159,22 +2229,19 @@ where
         }
 
         if !is_garnet {
-            save_bftree(
-                self.full_vectors.bftree(),
-                BfTreePaths::vectors_bftree(&saved_params.prefix),
-                self.use_snapshot,
-            )?;
+            targets.push(SnapshotTarget {
+                tree: self.full_vectors.bftree(),
+                path: BfTreePaths::vectors_bftree(&saved_params.prefix),
+            });
         }
-        save_bftree(
-            self.neighbor_provider.bftree(),
-            BfTreePaths::neighbors_bftree(&saved_params.prefix),
-            self.use_snapshot,
-        )?;
-        save_bftree(
-            self.quant_vectors.bftree(),
-            BfTreePaths::quant_bftree(&saved_params.prefix),
-            self.use_snapshot,
-        )?;
+        targets.push(SnapshotTarget {
+            tree: self.neighbor_provider.bftree(),
+            path: BfTreePaths::neighbors_bftree(&saved_params.prefix),
+        });
+        targets.push(SnapshotTarget {
+            tree: self.quant_vectors.bftree(),
+            path: BfTreePaths::quant_bftree(&saved_params.prefix),
+        });
 
         let filename = BfTreePaths::quant_data_bin(&saved_params.prefix);
         let serialized = self
@@ -2185,7 +2252,7 @@ where
         let mut writer = storage.create_for_write(&filename)?;
         writer.write_all(&serialized)?;
 
-        Ok(0)
+        Ok(targets)
     }
 }
 
